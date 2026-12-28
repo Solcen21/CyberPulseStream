@@ -1,47 +1,35 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CyberPulse Stream | Live SOC Feed</title>
-    <link rel="stylesheet" href="style.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Outfit:wght@400;600;800&display=swap"
-        rel="stylesheet">
-    <link rel="manifest" href="manifest.json">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CyberPulse Stream | SOC wall</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css?v=4">
+<script defer src="main.js?v=4"></script>
 </head>
-
 <body>
-    <div class="scanlines"></div>
-    <header>
-        <div class="logo">
-            <span class="pulse-icon"></span>
-            <h1>Cyber<span>Pulse</span> <span class="stream-badge">STREAM</span></h1>
-        </div>
-        <div class="app-desc">Live SOC Feed</div>
-        <div class="clock" id="wallClock">00:00:00 UTC</div>
-    </header>
-
-    <main class="stream-container">
-        <!-- Unified Stream Column -->
-        <section class="stream-column central-feed" id="col-unified">
-            <div class="column-header">
-                <h2>INTELLIGENCE FEED</h2>
-                <span class="time-window">LAST 24H</span>
-            </div>
-            <div class="scroll-wrapper">
-                <div class="scroll-content" id="mainFeed">
-                    <!-- Javascript will populate this -->
-                    <div class="loading-state">Initializing Unified Stream...</div>
-                </div>
-            </div>
-        </section>
-    </main>
-
-    <script src="main.js?v=3"></script>
+<header>
+<h1><svg viewBox="0 0 44 30" aria-hidden="true"><path d="M1 16h10l5-12 8 23 6-15 3 4h10"/></svg>Cyber<span>Pulse</span> <small>STREAM</small></h1>
+<a href="https://cyberpulse.solcen21.com/" target="_blank" rel="noopener">Open CyberPulse ↗</a>
+<time id="clock"></time>
+</header>
+<nav aria-label="Filter intelligence"></nav>
+<main>
+<section>
+<div class="bar"><h2>Intelligence feed</h2><span id="period"></span>
+<button id="pause">Pause</button><button id="refresh">Refresh</button></div>
+<div id="feed" tabindex="0" aria-label="Scrolling intelligence feed">Loading feeds…</div>
+</section>
+<aside>
+<h2>Known exploited vulnerabilities</h2>
+<p>Latest additions to CISA KEV</p>
+<div id="kev">Loading catalog…</div>
+<h2>Feed health</h2>
+<div id="health" role="status"></div>
+</aside>
+</main>
+<footer role="status" id="status">Connecting to CyberPulse…</footer>
 </body>
-
 </html>

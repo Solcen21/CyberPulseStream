@@ -1,351 +1,195 @@
-const START_TIME = Date.now();
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-// Configs
-const NEWS_FEEDS = [
-    { name: 'The Hacker News', url: 'https://feeds.feedburner.com/TheHackersNews' },
-    { name: 'Bleeping Computer', url: 'https://www.bleepingcomputer.com/feed/' },
-    { name: 'Dark Reading', url: 'https://www.darkreading.com/rss.xml' },
-    { name: 'CyberScoop', url: 'https://cyberscoop.com/feed/' },
-    { name: 'SecurityWeek', url: 'https://www.securityweek.com/feed/' },
-    { name: 'ZDNet', url: 'https://www.zdnet.com/topic/security/rss.xml' },
-    { name: 'Krebs on Security', url: 'https://krebsonsecurity.com/feed/' },
-    { name: 'The Record', url: 'https://therecord.media/feed' },
-    { name: 'Help Net Security', url: 'https://www.helpnetsecurity.com/feed/' },
-    { name: 'CISA Alerts', url: 'https://www.cisa.gov/news-events/cybersecurity-advisories/rss.xml' }
-];
-
-const BREACH_FEEDS = [
-    { name: 'DataBreaches.net', url: 'https://www.databreaches.net/feed/' },
-    { name: 'Bleeping (Breach)', url: 'https://www.bleepingcomputer.com/news/security/breach/feed/' }
-];
-
-// NVD CVE API 2.0
-const CVE_API = "https://services.nvd.nist.gov/rest/json/cves/2.0";
-
-
-// ✅ Replace with your Worker:
-// Example: "https://rss-proxy.yourname.workers.dev/rss?url="
-const RSS_PROXY_BASE = "https://api.solcen21.com/rss?url=";
-
-// Optional: NVD api key header (recommended for stability with NVD v2)
-const NVD_API_KEY = ""; // leave blank if you don't have one
-
-// ---------------- DOM ----------------
-
-const elClock = document.getElementById("wallClock");
-const mainFeedEl = document.getElementById("mainFeed");
-
-// ---------------- Clock ----------------
-
-function updateClock() {
-    const now = new Date();
-    elClock.textContent = now.toISOString().split("T")[1].split(".")[0] + " UTC";
+'use strict';
+const $ = id => document.getElementById(id);
+const api = 'https://cyberpulse.solcen21.workers.dev/';
+const labels = {all:'All items',news:'News',breaches:'Breaches',cves:'CVEs',critical:'Critical'};
+const endpoints = {news:'feeds?type=news', breaches:'feeds?type=breaches', cves:'board', kev:'signals?scope=kev'};
+const hour = 3600000;
+const state = {};
+const pages = new Map();
+let filter = 'all', paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let lastCheck, manualUntil = 0;
+const utc = date => new Date(date).toISOString().slice(11,19)+' UTC';
+const stamp = date => new Date(date).toISOString().slice(5,16).replace('T',' ')+' UTC';
+const nvdDate = date => Date.parse(/(Z|[+-]\d\d:\d\d)$/i.test(date) ? date : date+'Z');
+function node(tag, text, className='') {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = className;
+    return el;
 }
-setInterval(updateClock, 1000);
-updateClock();
-
-// ---------------- Utilities ----------------
-
-function cleanText(text, limit = 1200) {
-    const div = document.createElement("div");
-    div.innerHTML = text ?? "";
-    let clean = div.textContent || div.innerText || "";
-    if (clean.length > limit) clean = clean.substring(0, limit) + "...";
-    return clean;
+function link(title, url) {
+    if (!/^https?:\/\//i.test(url)) return node('b',title);
+    const a = node('a',title);
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
 }
-
-async function fetchWithTimeout(url, timeout = 12000, options = {}) {
-    const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), timeout);
+const detail = id => 'https://cyberpulse.solcen21.com/#/cve/'+encodeURIComponent(id);
+async function get(path) {
+    const response = await fetch(api+path,{signal:AbortSignal.timeout(35000)});
+    if (!response.ok) throw Error('HTTP '+response.status);
+    return response.json();
+}
+async function readBoard(data) {
+    const items = [];
+    for (const {key,count} of data.pages) {
+        const rows = pages.get(key) || await get('board?page='+encodeURIComponent(key));
+        if (!Array.isArray(rows) || rows.length !== count) throw Error('Incomplete CVE page');
+        pages.set(key,rows);
+        for (const [id,date,score,product,description] of rows) {
+            const time = nvdDate(date);
+            if (time < Date.now()-168*hour) break;
+            if (/^\s*(Rejected reason:|\*\*\s*REJECT)/i.test(description)) continue;
+            items.push({id,time,score,title:[id,product].filter(Boolean).join(' · '),
+                source:'NVD',description,link:detail(id)});
+        }
+        if (rows.length && nvdDate(rows.at(-1)[1]) < Date.now()-168*hour) break;
+    }
+    for (const key of pages.keys()) if (!data.pages.some(p=>p.key===key)) pages.delete(key);
+    return items;
+}
+async function load(type) {
+    const previous = state[type];
+    const path = endpoints[type];
     try {
-        const res = await fetch(url, { ...options, signal: controller.signal });
-        clearTimeout(id);
-        return res;
-    } finally {
-        clearTimeout(id);
-    }
-}
-
-function safeDateMs(dateStr) {
-    const t = new Date(dateStr).getTime();
-    return Number.isFinite(t) ? t : 0;
-}
-
-// ---------------- Unified Stream ----------------
-
-let allItems = [];
-
-function dedupeKey(item) {
-    return item.id || item.guid || item.link || `${item.title || "untitled"}::${item.source || "unknown"}::${item.type}`;
-}
-
-function addToStream(newItems, type) {
-    const tagged = newItems.map(i => ({ ...i, type }));
-    allItems.push(...tagged);
-
-    // de-dupe
-    const seen = new Set();
-    allItems = allItems.filter(it => {
-        const k = dedupeKey(it);
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-    });
-
-    // sort newest first
-    allItems.sort((a, b) => {
-        const ta = safeDateMs(a.pubDate || a.published || 0);
-        const tb = safeDateMs(b.pubDate || b.published || 0);
-        return tb - ta;
-    });
-
-    renderUnifiedStream();
-}
-
-function renderEmpty(container, message) {
-    container.innerHTML = `<div style="padding: 2rem; text-align: center; color: #666;">${message}</div>`;
-}
-
-function renderUnifiedStream() {
-    const container = mainFeedEl;
-    container.innerHTML = "";
-
-    if (!allItems.length) {
-        renderEmpty(container, "Scanning all frequencies... No recent traffic.");
-        return;
-    }
-
-    const displayItems = [...allItems, ...allItems];
-    if (allItems.length < 5) displayItems.push(...allItems);
-
-    for (const item of displayItems) {
-        const card = document.createElement("div");
-        const time = new Date(item.pubDate || item.published).toLocaleTimeString([], {
-            hour: "2-digit", minute: "2-digit"
-        });
-
-        if (item.type === "cve") {
-            const severity = item.score >= 9 ? "CRITICAL" : item.score >= 7 ? "HIGH" : "MEDIUM";
-            const color = item.score >= 9 ? "#ff4757" : item.score >= 7 ? "#ffa502" : "#eccc68";
-
-            card.className = "feed-item type-cve";
-            card.innerHTML = `
-        <div class="item-header">
-          <div>
-            <span class="item-badge badge-cve">CVE</span>
-            <span class="item-source">NVD ALERT</span>
-          </div>
-          <span class="item-time">${time}</span>
-        </div>
-        <div class="software-family" style="color:${color}">
-          SEVERITY: ${severity} (CVSS ${item.score})
-        </div>
-        <div class="item-title">${item.id}</div>
-        <div class="item-desc">${cleanText(item.description, 1200)}</div>
-        <div class="item-desc">
-          <a href="${item.link}" target="_blank" rel="noopener">View on NVD</a>
-        </div>
-      `;
-        } else if (item.type === "breach") {
-            card.className = "feed-item type-breach";
-            card.innerHTML = `
-        <div class="item-header">
-          <div>
-            <span class="item-badge badge-breach">LEAK</span>
-            <span class="item-source">${item.source}</span>
-          </div>
-          <span class="item-time">${time}</span>
-        </div>
-        <div class="item-title">${item.title || "Untitled"}</div>
-        <div class="item-desc">${cleanText(item.description, 1200)}</div>
-        ${item.link ? `<div class="item-desc"><a href="${item.link}" target="_blank" rel="noopener">Read more</a></div>` : ""}
-      `;
-        } else {
-            card.className = "feed-item type-news";
-            card.innerHTML = `
-        <div class="item-header">
-          <div>
-            <span class="item-badge badge-news">INTEL</span>
-            <span class="item-source">${item.source}</span>
-          </div>
-          <span class="item-time">${time}</span>
-        </div>
-        <div class="item-title">${item.title || "Untitled"}</div>
-        <div class="item-desc">${cleanText(item.description, 1200)}</div>
-        ${item.link ? `<div class="item-desc"><a href="${item.link}" target="_blank" rel="noopener">Read more</a></div>` : ""}
-      `;
-        }
-
-        container.appendChild(card);
-    }
-
-    setupAutoScroll(container);
-}
-
-function setupAutoScroll(element) {
-    element.style.animation = "none";
-    void element.offsetHeight;
-
-    const scrollHeight = element.scrollHeight;
-    if (scrollHeight <= element.parentElement.clientHeight) return;
-
-    const duration = Math.max(20, scrollHeight / 50);
-    element.style.animation = `autoScroll ${duration}s linear infinite`;
-}
-
-// ---------------- Fetch RSS via Worker ----------------
-
-function proxyUrl(feedUrl) {
-    // you can add &cache=600 if you want: `${RSS_PROXY_BASE}${encodeURIComponent(feedUrl)}&cache=600`
-    return `${RSS_PROXY_BASE}${encodeURIComponent(feedUrl)}&cache=600`;
-}
-
-async function fetchRSS(feeds, windowDays, type) {
-    const cutoff = Date.now() - windowDays * ONE_DAY_MS;
-
-    const promises = feeds.map(async feed => {
-        try {
-            const res = await fetchWithTimeout(proxyUrl(feed.url), 12000);
-
-            if (!res.ok) {
-                const body = await res.text().catch(() => "");
-                console.warn(`[RSS ${type}] ${feed.name} failed: HTTP ${res.status}`, body);
-                return [];
-            }
-
-            const data = await res.json();
-            if (data.status !== "ok") {
-                console.warn(`[RSS ${type}] ${feed.name} parse error`, data);
-                return [];
-            }
-
-            const items = (data.items || []).map(i => ({
-                title: i.title,
-                link: i.link,
-                pubDate: i.pubDate,
-                description: i.description,
-                source: feed.name
-            }));
-
-            return items.filter(i => safeDateMs(i.pubDate) > cutoff);
-        } catch (e) {
-            console.warn(`[RSS ${type}] ${feed.name} exception`, e);
-            return [];
-        }
-    });
-
-    const recent = (await Promise.all(promises)).flat();
-    addToStream(recent, type);
-}
-
-// ---------------- Fetch CVEs ----------------
-
-function processCVE(cve) {
-    const metrics =
-        cve.metrics?.cvssMetricV31?.[0] ||
-        cve.metrics?.cvssMetricV30?.[0] ||
-        cve.metrics?.cvssMetricV2?.[0];
-
-    const score = metrics?.cvssData?.baseScore || 0;
-
-    let software = "Unknown Software";
-    if (Array.isArray(cve.configurations)) {
-        for (const config of cve.configurations) {
-            for (const node of (config.nodes || [])) {
-                for (const match of (node.cpeMatch || [])) {
-                    const criteria = match.criteria;
-                    if (criteria) {
-                        const parts = criteria.split(":");
-                        if (parts.length >= 5) {
-                            software = `${parts[3]} ${parts[4]}`.toUpperCase().replace(/_/g, " ");
-                            break;
-                        }
-                    }
-                }
-                if (software !== "Unknown Software") break;
-            }
-            if (software !== "Unknown Software") break;
-        }
-    }
-
-    return {
-        id: cve.id,
-        description: cve.descriptions?.[0]?.value || "No description provided",
-        score,
-        software,
-        published: cve.published,
-        link: `https://nvd.nist.gov/vuln/detail/${cve.id}`
-    };
-}
-
-async function fetchCVEs(windowDays) {
-    const now = new Date();
-    const startDate = new Date(now.getTime() - windowDays * ONE_DAY_MS);
-
-    const pubStartDate = startDate.toISOString().replace("Z", "");
-    const pubEndDate = now.toISOString().replace("Z", "");
-
-    const url = `${CVE_API}?pubStartDate=${pubStartDate}&pubEndDate=${pubEndDate}`;
-
-    try {
-        const headers = {};
-        if (NVD_API_KEY) headers.apiKey = NVD_API_KEY;
-
-        const res = await fetchWithTimeout(url, 15000, { headers });
-        if (!res.ok) {
-            const body = await res.text().catch(() => "");
-            console.warn(`[CVE] NVD failed: HTTP ${res.status}`, body);
+        const data = await get(path+(path.includes('?')?'&':'?')+'since='+encodeURIComponent(previous?.updated||''));
+        if (data.unchanged && previous?.updated) {
+            previous.failed = false;
             return;
         }
-
-        const data = await res.json();
-        if (Array.isArray(data.vulnerabilities) && data.vulnerabilities.length) {
-            const cves = data.vulnerabilities.map(v => processCVE(v.cve));
-            addToStream(cves, "cve");
+        if (type==='kev') {
+            if (!data.kev?.catalog) throw Error('Missing catalog');
+            state.kev = data.kev;
+            return;
         }
-    } catch (e) {
-        console.error("CVE Fetch failed", e);
+        if (!data.ok || !Array.isArray(data.items)) throw Error('Missing feed');
+        const items = type==='cves' ? await readBoard(data) :
+            data.items.map(row=>({...row,time:Date.parse(row.pubDate)}));
+        state[type] = {items:items.map(row=>({...row,type})),updated:data.health?.updated,
+            missing:data.health?.sources?.filter(s=>!s.ok).length};
+    } catch (error) {
+        console.warn(type,error);
+        state[type] = {...previous,failed:true};
     }
 }
-
-// ---------------- Orchestrator ----------------
-
-async function fetchAllData(windowDays) {
-    console.log(`Attempting fetch with ${windowDays} day window...`);
-    allItems = [];
-
-    const timeLabel = document.querySelector(".time-window");
-    if (timeLabel) timeLabel.textContent = windowDays === 1 ? "LAST 24H" : `LAST ${windowDays} DAYS`;
-
-    await Promise.all([
-        fetchRSS(NEWS_FEEDS, windowDays, "news"),
-        fetchRSS(BREACH_FEEDS, windowDays, "breach"),
-        fetchCVEs(windowDays)
-    ]);
-
-    return allItems.length;
+function card(item) {
+    const el = node('article','',item.type);
+    const meta = node('div','','meta');
+    const severity = item.score>=9?'Critical':item.score>=7?'High':'CVE';
+    const tag = item.id ? severity+(item.score>0?' · CVSS '+item.score:'') : labels[item.type];
+    meta.append(node('b',tag),node('div',item.source||''));
+    if (item.score>=9) el.className='critical';
+    if (item.id && state.kev?.catalog?.[item.id]) meta.append(node('b','CISA KEV'));
+    meta.append(node('time',stamp(item.time)));
+    const title = node('h3','');
+    title.append(link(item.title,item.link));
+    el.append(meta,title);
+    if (item.description) el.append(node('p',item.description));
+    return el;
 }
-
-async function init() {
-    if (!mainFeedEl) return;
-
-    let count = await fetchAllData(1);
-    if (count === 0) count = await fetchAllData(3);
-    if (count === 0) count = await fetchAllData(7);
-
-    if (count === 0) {
-        renderEmpty(mainFeedEl, "No recent intelligence found (Last 7 Days).");
+function render(reset=false) {
+    const unique = new Map();
+    for (const type of ['breaches','news','cves']) {
+        for (const row of state[type]?.items||[]) {
+            const key = row.id || row.link || row.title;
+            if (key && !unique.has(key) && row.time<=Date.now()) unique.set(key,row);
+        }
     }
-
-    setInterval(async () => {
-        console.log("Refreshing feeds...");
-        let c = await fetchAllData(1);
-        if (c === 0) c = await fetchAllData(3);
-        if (c === 0) c = await fetchAllData(7);
-
-        if (c === 0) renderEmpty(mainFeedEl, "No recent intelligence found (Last 7 Days).");
-    }, 10 * 60 * 1000);
+    const sorted = [...unique.values()].sort((a,b)=>b.time-a.time);
+    const hours = [24,72,168].find(h=>sorted[0]?.time>=Date.now()-h*hour) || 168;
+    const all = sorted.filter(row=>row.time>=Date.now()-hours*hour);
+    $('period').textContent = 'LAST '+(hours===168?'7D':hours+'H');
+    const feed = $('feed');
+    for (const [key,label] of Object.entries(labels)) {
+        const rows = all.filter(row=>key==='all'||row.type===key||(key==='critical'&&row.score>=9));
+        const button = $(key+'Tab');
+        button.setAttribute('aria-pressed',key===filter);
+        button.lastChild.textContent = rows.length;
+        if (key!==filter) continue;
+        const offset = reset ? 0 : feed.scrollTop;
+        feed.replaceChildren(...rows.map(card));
+        if (!rows.length) feed.append(node('article','No matching items in the available feeds.'));
+        feed.scrollTop = offset;
+    }
+    const recent = Object.entries(state.kev?.catalog||{}).sort((a,b)=>b[1].added.localeCompare(a[1].added));
+    $('kev').replaceChildren(...recent.slice(0,4).map(([id,k])=>{
+        const a = link('',detail(id));
+        const line = node('div',id,'row');
+        line.append(node('time',k.added));
+        a.append(line,k.product||k.vendor);
+        return a;
+    }));
+    if (!recent.length) $('kev').textContent='Catalog unavailable';
+    if (lastCheck) health();
 }
-
-init();
+function health() {
+    const issues = [];
+    $('health').replaceChildren(...Object.keys(endpoints).map(key=>{
+        const s = state[key]||{};
+        const updated = Date.parse(s.updated);
+        const age = Date.now()-updated;
+        const problem = s.failed ? (s.items||s.catalog?'Cached':'Unavailable') :
+            !Number.isFinite(age)?'Unknown age':age < -hour?'Clock mismatch':
+            age>(key==='kev'?72:6)*hour?'Stale':s.missing?s.missing+' sources down':'';
+        const name = labels[key]||'CISA KEV';
+        if (problem) issues.push(name+' · '+problem);
+        const row = node('div',name,'row');
+        const info = node('span',problem||stamp(updated),problem?'warn':'good');
+        if (Number.isFinite(updated)) info.title = new Date(updated).toUTCString();
+        row.append(info);
+        return row;
+    }));
+    $('status').className = issues.length?'warn':'';
+    $('status').textContent = 'Checked '+utc(lastCheck)+'  /  '+(issues.join('  /  ')||'Feeds current')+'  /  Refresh every 10 min';
+}
+async function refresh() {
+    if ($('refresh').disabled) return;
+    $('refresh').disabled=true;
+    $('refresh').textContent='Checking…';
+    try {
+        await Promise.all(Object.keys(endpoints).map(async key=>{
+            await load(key);
+            if (!lastCheck && key!=='kev') render();
+        }));
+        lastCheck=Date.now();
+        render();
+    } finally {
+        $('refresh').disabled=false;
+        $('refresh').textContent='Refresh';
+    }
+}
+for (const [key,label] of Object.entries(labels)) {
+    const b=node('button',label,key);
+    b.id=key+'Tab';
+    b.append(node('strong','–'));
+    b.onclick=()=>{filter=key;render(true)};
+    document.querySelector('nav').append(b);
+}
+function showPause() { $('pause').textContent=paused?'Resume':'Pause'; }
+$('pause').onclick=()=>{paused=!paused;showPause()};
+$('refresh').onclick=refresh;
+showPause();
+const feed=$('feed');
+for (const event of ['wheel','touchmove','pointerdown','keydown']) {
+    feed.addEventListener(event,()=>{manualUntil=Date.now()+8000},{passive:true});
+}
+let last=0, distance=0;
+function scrollFrame(now) {
+    if (!paused && Date.now()>manualUntil && !feed.querySelector('a:focus-visible') && feed.scrollHeight>feed.clientHeight) {
+        distance+=Math.min(now-last,100)*0.024;
+        if (distance>=1) {
+            if (feed.scrollTop+feed.clientHeight>=feed.scrollHeight-1) feed.scrollTop=0;
+            else feed.scrollTop+=Math.floor(distance);
+            distance%=1;
+        }
+    }
+    last=now;
+    requestAnimationFrame(scrollFrame);
+}
+requestAnimationFrame(scrollFrame);
+function tick(){ $('clock').textContent=utc(Date.now()); }
+tick();
+setInterval(tick,1000);
+refresh();
+setInterval(refresh,600000);

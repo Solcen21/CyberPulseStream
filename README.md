@@ -1,61 +1,15 @@
 # CyberPulse Stream
 
-**CyberPulse Stream** is a specialized Security Operations Center (SOC) dashboard designed to run on a dedicated wall monitor or secondary display. It provides a continuous, auto-scrolling stream of real-time threat intelligence.
+Open index.html in a modern browser or serve the static files together over HTTPS. Windows users can also run run_stream.bat from the extracted folder. No build step, API key or separate Stream worker is needed. The original worker.js is retained in the repository for legacy installations only.
 
-## 🚀 Features
+## Wall display
 
-### 1. Unified Intelligence Stream
-Combines three critical data sources into a single, high-visibility feed:
--   **Security News**: Latest headlines from major cybersecurity outlets (Hacker News, BleepingComputer, dark Reading, etc.).
--   **Data Breaches**: Real-time alerts on new data leaks and breaches.
--   **Vulnerabilities (CVEs)**: Critical and high-severity vulnerability disclosures from the National Vulnerability Database (NVD).
+Use full screen for continuous scrolling. Pause stops motion while the feeds continue to refresh every ten minutes. Reduced-motion users start paused. Choose a count to filter the feed. Critical is a subset of CVEs with CVSS scores of 9 or higher. Select a CVE or CISA entry to open its CyberPulse detail page.
 
-### 2. Smart Time Window & Fallback Logic
-To ensure the dashboard is never empty, the app employs a progressive search strategy:
--   **Primary (Last 24 Hours)**: Initially attempts to fetch only the freshest data from the last day.
--   **Fallback 1 (Last 72 Hours)**: If the 24h window yields zero results, it automatically extends the scope to 3 days.
--   **Fallback 2 (Last 7 Days)**: If there is still no activity, it performs a deep search of the last week.
+The display uses the last 24 hours, expanding to 72 hours and then seven days only when the combined feed is empty. Counts use the same window, exclude rejected records and count shared links once, preferring the breach category. CISA KEV shows the four latest catalog additions independently of this window.
 
-### 3. "SOC Wall" Optimized UI
--   **Dark Mode**: High-contrast "Cyberpunk/Terminal" aesthetic designed for readability at a distance.
--   **Auto-Scroll**: The feed automatically scrolls continuously, creating a "ticker" effect.
--   **Color Coding**:
-    -   🔵 **Blue**: General Intelligence & News
-    -   🔴 **Red**: Data Breaches & Critical Alerts
-    -   🟠 **Orange**: Vulnerabilities (CVEs)
+## Operations
 
-### 4. Technical Highlights
--   **No Backend Required**: Runs entirely in the browser using public APIs (RSS to JSON, NVD API).
--   **Auto-Refresh**: Automatically refreshes data every 10 minutes.
--   **Resilience**: Built-in timeouts and error handling prevent the dashboard from hanging on "Initializing".
+Allow browser connections to https://cyberpulse.solcen21.workers.dev for /feeds, /board and /signals. The app reuses unchanged responses and immutable CVE pages in memory. It retains previous results on failed refreshes until reload. Cached means a failed request with previous data, unavailable means no prior response. A source warning indicates that individual publishers failed upstream. Stream flags feed timestamps over six hours old, or 72 hours for KEV. Times are UTC.
 
-## 🛠️ Installation & Usage
-
-### Method 1: Instant Launch (Windows)
-Double-click the included batch file:
-`run_stream.bat`
-
-### Method 2: Manual
-Open `index.html` in any modern web browser.
-
-### Recommended Display Settings
-For the full SOC experience:
-1.  Open the app.
-2.  Press **F11** to enter Full Screen mode.
-3.  Leave running on a secondary monitor.
-
-## ⚙️ Configuration
-
-The feed sources and API endpoints are configurable in `main.js`:
-
-```javascript
-// Add or remove RSS feeds here
-const NEWS_FEEDS = [
-    { name: 'The Hacker News', url: '...' },
-    { name: 'Bleeping Computer', url: '...' },
-    // ...
-];
-```
-
-## ⚠️ API Note
-The app uses the **NVD Public API** for CVEs, which has rate limits. If the CVE section takes longer to load, it is likely due to API throttling. The app handles this gracefully by attempting to fall back or load available data.
+For static hosting, publish index.html, main.js, style.css, manifest.json and both PNG icons together. Revalidate HTML after release. Verify counts, category switching, pause/resume, CVE links and feed health. Keep the previous static bundle for rollback.
